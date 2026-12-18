@@ -122,7 +122,7 @@ func mapError(p string, err error) error {
 	switch types.GetIRODSErrorCode(err) {
 	case common.CAT_NO_ACCESS_PERMISSION, common.SYS_NO_API_PRIV:
 		return &AccessDeniedError{Path: p}
-	case common.CAT_UNKNOWN_COLLECTION, common.CAT_UNKNOWN_FILE:
+	case common.CAT_UNKNOWN_COLLECTION, common.CAT_UNKNOWN_FILE, common.USER_FILE_DOES_NOT_EXIST:
 		return &NotFoundError{Path: p}
 	case common.HIERARCHY_ERROR:
 		return &LockedError{Path: p}
