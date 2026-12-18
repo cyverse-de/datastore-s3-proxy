@@ -57,7 +57,7 @@ func NewIRODS(cfg IRODSConfig) (*IRODS, error) {
 		return nil, fmt.Errorf("creating iRODS proxy account: %w", err)
 	}
 
-	fsConfig := irodsfs.NewFileSystemConfig("irods-s3-proxy")
+	fsConfig := irodsfs.NewFileSystemConfig("datastore-s3-proxy")
 	fsConfig.IOConnection.MaxNumber = cfg.MaxConnections
 	fsConfig.IOConnection.MaxIdleNumber = cfg.MaxConnections
 	// Agents expect to see changes made outside the proxy, and ACL changes

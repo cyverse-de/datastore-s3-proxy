@@ -22,13 +22,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 
-	"github.com/cyverse-de/irods-s3-proxy/internal/auth"
-	"github.com/cyverse-de/irods-s3-proxy/internal/store"
+	"github.com/cyverse-de/datastore-s3-proxy/internal/auth"
+	"github.com/cyverse-de/datastore-s3-proxy/internal/store"
 )
 
 const (
 	home    = "/zone/home/user"
-	staging = home + "/.irods-s3-proxy"
+	staging = home + "/.datastore-s3-proxy"
 )
 
 // sigV4Auth stands in for the egress gateway and JWT check: it accepts any
@@ -188,7 +188,7 @@ func TestGetObject(t *testing.T) {
 		{name: "collection", bucket: "reads", key: "sub", wantCode: "NoSuchKey"},
 		{name: "dot dot", bucket: "reads", key: "sub/../a.txt", wantCode: "InvalidArgument"},
 		{name: "denied", bucket: "private", key: "x.txt", wantCode: "AccessDenied"},
-		{name: "staging", bucket: "home", key: ".irods-s3-proxy/anything", wantCode: "NoSuchKey"},
+		{name: "staging", bucket: "home", key: ".datastore-s3-proxy/anything", wantCode: "NoSuchKey"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

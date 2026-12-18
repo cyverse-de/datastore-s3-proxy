@@ -1,4 +1,4 @@
-// Command irods-s3-proxy serves one DE user's Data Store files to that
+// Command datastore-s3-proxy serves one DE user's Data Store files to that
 // user's Substrate agents over the S3 API.
 package main
 
@@ -17,10 +17,10 @@ import (
 
 	"github.com/sirupsen/logrus"
 
-	"github.com/cyverse-de/irods-s3-proxy/internal/auth"
-	"github.com/cyverse-de/irods-s3-proxy/internal/bucketmap"
-	"github.com/cyverse-de/irods-s3-proxy/internal/s3"
-	"github.com/cyverse-de/irods-s3-proxy/internal/store"
+	"github.com/cyverse-de/datastore-s3-proxy/internal/auth"
+	"github.com/cyverse-de/datastore-s3-proxy/internal/bucketmap"
+	"github.com/cyverse-de/datastore-s3-proxy/internal/s3"
+	"github.com/cyverse-de/datastore-s3-proxy/internal/store"
 )
 
 const (
@@ -76,7 +76,7 @@ func envParsed[T any](name string, def T, parse func(string) (T, error)) T {
 // iRODS password is read only from the environment, falling back to a flag,
 // so it doesn't show up in process listings when the environment is used.
 func loadConfig(args []string) (*config, error) {
-	fs := flag.NewFlagSet("irods-s3-proxy", flag.ContinueOnError)
+	fs := flag.NewFlagSet("datastore-s3-proxy", flag.ContinueOnError)
 	c := &config{}
 
 	fs.StringVar(&c.listenAddr, "listen", envString("LISTEN_ADDR", DefaultListenAddr), "address to serve on (LISTEN_ADDR)")
@@ -103,7 +103,7 @@ func loadConfig(args []string) (*config, error) {
 
 	fs.StringVar(&c.bucketMapFile, "bucket-map", envString("BUCKET_MAP_FILE", ""), "JSON file mapping actor → bucket → iRODS path (BUCKET_MAP_FILE)")
 	fs.StringVar(&c.region, "region", envString("REGION", DefaultRegion), "region reported to clients (REGION)")
-	fs.StringVar(&c.stagingRoot, "staging-root", envString("STAGING_ROOT", ""), "collection for in-progress multipart uploads; defaults to /<zone>/home/<user>/.irods-s3-proxy (STAGING_ROOT)")
+	fs.StringVar(&c.stagingRoot, "staging-root", envString("STAGING_ROOT", ""), "collection for in-progress multipart uploads; defaults to /<zone>/home/<user>/.datastore-s3-proxy (STAGING_ROOT)")
 	fs.DurationVar(&c.uploadExpiry, "upload-expiry", envParsed("UPLOAD_EXPIRY", DefaultUploadExpiry, time.ParseDuration), "age at which abandoned multipart uploads are removed (UPLOAD_EXPIRY)")
 	fs.IntVar(&c.maxInPlace, "max-in-place-uploads", envParsed("MAX_IN_PLACE_UPLOADS", -1, strconv.Atoi), "multipart uploads that may write parts in place at once, each holding an iRODS connection; 0 stages every part; defaults to half of MAX_IRODS_CONNECTIONS, at most MAX_IRODS_CONNECTIONS-2 (MAX_IN_PLACE_UPLOADS)")
 	fs.DurationVar(&c.writerIdle, "in-place-idle-timeout", envParsed("IN_PLACE_IDLE_TIMEOUT", DefaultWriterIdle, time.ParseDuration), "how long an upload may go without parts before its in-place writer is closed and its later parts are staged (IN_PLACE_IDLE_TIMEOUT)")
@@ -115,7 +115,7 @@ func loadConfig(args []string) (*config, error) {
 
 	c.irods.ProxyPassword = envString("IRODS_PROXY_PASSWORD", *passwordFlag)
 	if c.stagingRoot == "" {
-		c.stagingRoot = fmt.Sprintf("/%s/home/%s/.irods-s3-proxy", c.irods.Zone, c.irods.ClientUser)
+		c.stagingRoot = fmt.Sprintf("/%s/home/%s/.datastore-s3-proxy", c.irods.Zone, c.irods.ClientUser)
 	}
 	if c.maxInPlace < 0 {
 		c.maxInPlace = max(0, min(c.irods.MaxConnections/2, c.irods.MaxConnections-2))
@@ -164,7 +164,7 @@ func main() {
 	// go-irodsclient logs every connection at info level through logrus.
 	logrus.SetLevel(logrus.WarnLevel)
 	if err := run(); err != nil {
-		slog.Error("irods-s3-proxy failed", "error", err)
+		slog.Error("datastore-s3-proxy failed", "error", err)
 		os.Exit(1)
 	}
 }

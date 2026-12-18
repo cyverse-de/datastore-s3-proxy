@@ -21,7 +21,7 @@ import (
 
 const (
 	issuer   = "https://idp.ate-system.svc"
-	audience = "https://irods-s3-proxy"
+	audience = "https://datastore-s3-proxy"
 	atespace = "u-abc"
 )
 

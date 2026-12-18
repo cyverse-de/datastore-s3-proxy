@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cyverse-de/irods-s3-proxy/internal/auth"
-	"github.com/cyverse-de/irods-s3-proxy/internal/bucketmap"
-	"github.com/cyverse-de/irods-s3-proxy/internal/store"
+	"github.com/cyverse-de/datastore-s3-proxy/internal/auth"
+	"github.com/cyverse-de/datastore-s3-proxy/internal/bucketmap"
+	"github.com/cyverse-de/datastore-s3-proxy/internal/store"
 )
 
 // HealthPath can't collide with a bucket because "-" isn't a valid bucket name.

@@ -6,7 +6,7 @@ import (
 	"io"
 	"log/slog"
 
-	"github.com/cyverse-de/irods-s3-proxy/internal/store"
+	"github.com/cyverse-de/datastore-s3-proxy/internal/store"
 )
 
 // finishUpload moves the listed parts' data to target and removes the upload.

@@ -1,4 +1,4 @@
-module github.com/cyverse-de/irods-s3-proxy
+module github.com/cyverse-de/datastore-s3-proxy
 
 go 1.27.0
 

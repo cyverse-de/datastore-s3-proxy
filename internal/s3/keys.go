@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/cyverse-de/irods-s3-proxy/internal/store"
+	"github.com/cyverse-de/datastore-s3-proxy/internal/store"
 )
 
 const maxKeyLength = 1024

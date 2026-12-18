@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cyverse-de/irods-s3-proxy/internal/store"
+	"github.com/cyverse-de/datastore-s3-proxy/internal/store"
 )
 
 // Multipart parts go straight to (n-1)*partSize in <upload dir>/assembled

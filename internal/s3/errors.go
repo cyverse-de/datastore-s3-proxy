@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/cyverse-de/irods-s3-proxy/internal/auth"
-	"github.com/cyverse-de/irods-s3-proxy/internal/store"
+	"github.com/cyverse-de/datastore-s3-proxy/internal/auth"
+	"github.com/cyverse-de/datastore-s3-proxy/internal/store"
 )
 
 // apiError is an S3 error response.

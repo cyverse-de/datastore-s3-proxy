@@ -1,4 +1,4 @@
-# irods-s3-proxy
+# datastore-s3-proxy
 
 Serves one DE user's Data Store files to that user's Substrate agents over the
 S3 API. Agents can't use FUSE, the iRODS CSI driver or the native iRODS
@@ -94,34 +94,34 @@ Each setting is a flag that defaults to the environment variable named in
 parentheses. The iRODS password is read from `IRODS_PROXY_PASSWORD`, falling
 back to `-irods-proxy-password`, so it needn't appear in process listings.
 
-| Variable                 | Default                               | Meaning
-| ------------------------ | ------------------------------------- | -------------------------------------------------------------------------------------------------
-| `LISTEN_ADDR`            | `:8080`                               | Address to serve on
-| `TLS_CERT_FILE`          |                                       | Serve HTTPS with this certificate; plain HTTP when unset
-| `TLS_KEY_FILE`           |                                       | Key for `TLS_CERT_FILE`
-| `IRODS_HOST`             | required                              | iRODS host
-| `IRODS_PORT`             | `1247`                                | iRODS port
-| `IRODS_ZONE`             | required                              | iRODS zone
-| `IRODS_PROXY_USER`       | required                              | rodsadmin user the proxy authenticates as
-| `IRODS_PROXY_PASSWORD`   | required                              | Its password
-| `IRODS_DEFAULT_RESOURCE` |                                       | Resource for new data objects
-| `DE_USER`                | required                              | DE user the proxy acts for
-| `MAX_IRODS_CONNECTIONS`  | `8`                                   | Cap on concurrent iRODS operations; at least 2
-| `IRODS_CONNECTION_WAIT`  | `5s`                                  | Wait for a free connection before `503 SlowDown`
-| `JWT_ISSUER`             | required                              | Actor JWT issuer, e.g. `https://idp.ate-system.svc`
-| `JWT_AUDIENCE`           | required                              | Audience the egress rule requests for the proxy
-| `JWKS_URL`               | `<issuer>/openid/v1/jwks`             | Where to fetch signing keys
-| `JWKS_CA_FILE`           | system roots                          | CA bundle for the JWKS endpoint
-| `JWKS_SERVER_NAME`       |                                       | TLS server name override, for reaching JWKS via a tunnel
-| `JWKS_TIMEOUT`           | `10s`                                 | Timeout for fetching the JWKS
-| `ATESPACE`               | required                              | The only atespace whose actors may use this proxy
-| `BUCKET_MAP_FILE`        | required                              | Bucket map, described below
-| `REGION`                 | `us-east-1`                           | Region reported to clients
-| `STAGING_ROOT`           | `/<zone>/home/<user>/.irods-s3-proxy` | Collection for in-progress multipart uploads
-| `MAX_IN_PLACE_UPLOADS`   | half of `MAX_IRODS_CONNECTIONS`       | Uploads writing parts in place at once; `0` stages all parts; at most `MAX_IRODS_CONNECTIONS` − 2
-| `IN_PLACE_IDLE_TIMEOUT`  | `30m`                                 | Time without parts before an upload stops writing in place
-| `UPLOAD_EXPIRY`          | `168h`                                | Age at which abandoned multipart uploads are removed
-| `SWEEP_INTERVAL`         | `1h`                                  | How often to look for abandoned uploads
+| Variable                 | Default                                   | Meaning
+| ------------------------ | ----------------------------------------- | -------------------------------------------------------------------------------------------------
+| `LISTEN_ADDR`            | `:8080`                                   | Address to serve on
+| `TLS_CERT_FILE`          |                                           | Serve HTTPS with this certificate; plain HTTP when unset
+| `TLS_KEY_FILE`           |                                           | Key for `TLS_CERT_FILE`
+| `IRODS_HOST`             | required                                  | iRODS host
+| `IRODS_PORT`             | `1247`                                    | iRODS port
+| `IRODS_ZONE`             | required                                  | iRODS zone
+| `IRODS_PROXY_USER`       | required                                  | rodsadmin user the proxy authenticates as
+| `IRODS_PROXY_PASSWORD`   | required                                  | Its password
+| `IRODS_DEFAULT_RESOURCE` |                                           | Resource for new data objects
+| `DE_USER`                | required                                  | DE user the proxy acts for
+| `MAX_IRODS_CONNECTIONS`  | `8`                                       | Cap on concurrent iRODS operations; at least 2
+| `IRODS_CONNECTION_WAIT`  | `5s`                                      | Wait for a free connection before `503 SlowDown`
+| `JWT_ISSUER`             | required                                  | Actor JWT issuer, e.g. `https://idp.ate-system.svc`
+| `JWT_AUDIENCE`           | required                                  | Audience the egress rule requests for the proxy
+| `JWKS_URL`               | `<issuer>/openid/v1/jwks`                 | Where to fetch signing keys
+| `JWKS_CA_FILE`           | system roots                              | CA bundle for the JWKS endpoint
+| `JWKS_SERVER_NAME`       |                                           | TLS server name override, for reaching JWKS via a tunnel
+| `JWKS_TIMEOUT`           | `10s`                                     | Timeout for fetching the JWKS
+| `ATESPACE`               | required                                  | The only atespace whose actors may use this proxy
+| `BUCKET_MAP_FILE`        | required                                  | Bucket map, described below
+| `REGION`                 | `us-east-1`                               | Region reported to clients
+| `STAGING_ROOT`           | `/<zone>/home/<user>/.datastore-s3-proxy` | Collection for in-progress multipart uploads
+| `MAX_IN_PLACE_UPLOADS`   | half of `MAX_IRODS_CONNECTIONS`           | Uploads writing parts in place at once; `0` stages all parts; at most `MAX_IRODS_CONNECTIONS` − 2
+| `IN_PLACE_IDLE_TIMEOUT`  | `30m`                                     | Time without parts before an upload stops writing in place
+| `UPLOAD_EXPIRY`          | `168h`                                    | Age at which abandoned multipart uploads are removed
+| `SWEEP_INTERVAL`         | `1h`                                      | How often to look for abandoned uploads
 
 The bucket map is JSON, keyed by actor name and then bucket name. Bucket names
 are 3–63 lowercase letters, digits and hyphens; paths are absolute.
