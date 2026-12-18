@@ -31,6 +31,9 @@ type Config struct {
 	// StagingRoot is the collection that holds in-progress multipart
 	// uploads. It's hidden from listings.
 	StagingRoot string
+	// MaxInPlaceUploads caps the multipart uploads writing parts in place at
+	// once; each holds an iRODS connection. 0 stages every part.
+	MaxInPlaceUploads int
 }
 
 // Server is an http.Handler for the S3 API.
@@ -39,10 +42,13 @@ type Server struct {
 	// rootIsFile caches whether each bucket root is a data object, since a
 	// root doesn't change type while an analysis runs.
 	rootIsFile sync.Map
+	uploads    *uploadTable
 }
 
 // New returns a Server.
-func New(cfg Config) *Server { return &Server{cfg: cfg} }
+func New(cfg Config) *Server {
+	return &Server{cfg: cfg, uploads: newUploadTable(cfg.MaxInPlaceUploads)}
+}
 
 type ctxKey int
 

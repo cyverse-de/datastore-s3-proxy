@@ -41,6 +41,8 @@ type IRODS struct {
 	fs    *irodsfs.FileSystem
 	slots chan struct{}
 	wait  time.Duration
+	// threads is the thread count parallel opens report to iRODS.
+	threads int
 }
 
 // NewIRODS connects to iRODS. Call Close when done.
@@ -69,9 +71,10 @@ func NewIRODS(cfg IRODSConfig) (*IRODS, error) {
 	}
 
 	return &IRODS{
-		fs:    fs,
-		slots: make(chan struct{}, cfg.MaxConnections),
-		wait:  cfg.ConnectionWait,
+		fs:      fs,
+		slots:   make(chan struct{}, cfg.MaxConnections),
+		wait:    cfg.ConnectionWait,
+		threads: cfg.MaxConnections,
 	}, nil
 }
 

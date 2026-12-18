@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -52,9 +53,15 @@ type fixture struct {
 	client *awss3.Client
 	http   *http.Client
 	url    string
+	cfg    Config
+	server atomic.Pointer[Server]
 }
 
-func newFixture(t *testing.T) *fixture {
+// restart replaces the server with a new one over the same store, which
+// loses in-memory upload state as a process restart would.
+func (f *fixture) restart() { f.server.Store(New(f.cfg)) }
+
+func newFixture(t *testing.T, opts ...func(*Config)) *fixture {
 	t.Helper()
 	mem := store.NewMemory()
 	mem.Put(home+"/reads/a.txt", []byte("hello, world"))
@@ -67,7 +74,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	mem.Denied[home+"/private"] = true
 
-	srv := httptest.NewTLSServer(New(Config{
+	cfg := Config{
 		Store: mem,
 		Buckets: staticBuckets{"agent": {
 			"reads":   home + "/reads",
@@ -77,21 +84,31 @@ func newFixture(t *testing.T) *fixture {
 			"missing": home + "/nope",
 			"home":    home,
 		}},
-		Auth:        sigV4Auth{},
-		User:        "user",
-		Region:      "us-east-1",
-		StagingRoot: staging,
+		Auth:              sigV4Auth{},
+		User:              "user",
+		Region:            "us-east-1",
+		StagingRoot:       staging,
+		MaxInPlaceUploads: 2,
+	}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	f := &fixture{mem: mem, cfg: cfg}
+	f.restart()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.server.Load().ServeHTTP(w, r)
 	}))
 	t.Cleanup(srv.Close)
 
-	client := awss3.New(awss3.Options{
+	f.client = awss3.New(awss3.Options{
 		Region:       "us-east-1",
 		BaseEndpoint: aws.String(srv.URL),
 		UsePathStyle: true,
 		HTTPClient:   srv.Client(),
 		Credentials:  credentials.NewStaticCredentialsProvider("placeholder", "placeholder", ""),
 	})
-	return &fixture{mem: mem, client: client, http: srv.Client(), url: srv.URL}
+	f.http, f.url = srv.Client(), srv.URL
+	return f
 }
 
 func errorCode(err error) string {

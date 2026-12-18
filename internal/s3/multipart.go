@@ -2,31 +2,18 @@ package s3
 
 import (
 	"context"
-	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/cyverse-de/irods-s3-proxy/internal/store"
 )
 
-// Multipart uploads are staged as one data object per part in a collection
-// under StagingRoot named by the upload ID, then concatenated into the
-// target on Complete. That keeps the proxy stateless and accepts parts of
-// any size in any order, at the cost of copying every byte a second time.
-
 const maxPartNumber = 10000
-
-// keepAliveInterval is how often Complete sends whitespace while it
-// assembles a large object, so clients and gateways don't time out.
-const keepAliveInterval = 10 * time.Second
 
 var uploadIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
@@ -37,7 +24,10 @@ func (s *Server) uploadDir(uploadID string) (string, error) {
 	return s.cfg.StagingRoot + "/" + uploadID, nil
 }
 
-func (s *Server) requireUpload(ctx context.Context, uploadID string) (string, error) {
+// requireStatelessUpload finds an upload this process has no state for,
+// which happens after a restart. Only uploads that staged every part can
+// continue; ones with an in-place object lost the record of its contents.
+func (s *Server) requireStatelessUpload(ctx context.Context, uploadID string) (string, error) {
 	dir, err := s.uploadDir(uploadID)
 	if err != nil {
 		return "", err
@@ -46,7 +36,20 @@ func (s *Server) requireUpload(ctx context.Context, uploadID string) (string, er
 	if _, ok := errors.AsType[*store.NotFoundError](err); ok || (err == nil && !e.IsDir) {
 		return "", errNoSuchUpload()
 	}
-	return dir, err
+	if err != nil {
+		return "", err
+	}
+	_, err = s.cfg.Store.Stat(ctx, dir+"/assembled")
+	if _, ok := errors.AsType[*store.NotFoundError](err); ok {
+		return dir, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	slog.WarnContext(ctx, "discarding a multipart upload whose in-place state was lost, probably to a proxy restart; the client must start it again",
+		"request_id", requestIDFrom(ctx), "path", dir)
+	s.removeUploadDir(ctx, dir)
+	return "", errNoSuchUpload()
 }
 
 func partPath(dir string, n int) string { return fmt.Sprintf("%s/part-%05d", dir, n) }
@@ -70,6 +73,7 @@ func (s *Server) createMultipartUpload(w http.ResponseWriter, r *http.Request, b
 	if err := s.cfg.Store.MakeDir(r.Context(), dir); err != nil {
 		return err
 	}
+	s.uploads.add(uploadID, dir)
 	writeXML(w, http.StatusOK, initiateMultipartUploadResult{Xmlns: s3Namespace, Bucket: b.name, Key: key, UploadID: uploadID})
 	return nil
 }
@@ -79,31 +83,75 @@ func (s *Server) uploadPart(w http.ResponseWriter, r *http.Request, uploadID, pa
 	if err != nil || n < 1 || n > maxPartNumber {
 		return errInvalidArgument(fmt.Sprintf("partNumber must be between 1 and %d", maxPartNumber))
 	}
-	dir, err := s.requireUpload(r.Context(), uploadID)
-	if err != nil {
-		return err
+	ctx := r.Context()
+	u := s.uploads.get(uploadID)
+	if u == nil {
+		dir, err := s.requireStatelessUpload(ctx, uploadID)
+		if err != nil {
+			return err
+		}
+		return s.stagePart(w, r, dir, n)
 	}
-	p := partPath(dir, n)
-	infoFrom(r.Context()).irods = p
 
 	body, err := newBody(r)
 	if err != nil {
 		return err
 	}
-	return s.writeObjectResponse(w, r, p, body)
+	pl, err := s.beginPart(ctx, u, n, body.wantLen)
+	if err != nil {
+		return err
+	}
+	var rec *partRecord
+	defer func() { u.endPart(n, rec) }()
+
+	var echo http.Header
+	if pl.writer != nil {
+		infoFrom(ctx).irods = fmt.Sprintf("%s/assembled@%d", u.dir, pl.off)
+		echo, err = s.writePartInPlace(ctx, pl, body)
+	} else {
+		infoFrom(ctx).irods = partPath(u.dir, n)
+		echo, err = s.writeObject(r, partPath(u.dir, n), body)
+	}
+	infoFrom(ctx).bytesIn = body.n
+	if err != nil {
+		return err
+	}
+	rec = &partRecord{inPlace: pl.writer != nil, off: pl.off, size: body.n, md5: body.MD5()}
+	writePartResponse(w, echo, rec.md5)
+	return nil
+}
+
+// stagePart stores a part of a stateless upload as its own data object.
+func (s *Server) stagePart(w http.ResponseWriter, r *http.Request, dir string, n int) error {
+	p := partPath(dir, n)
+	infoFrom(r.Context()).irods = p
+	body, err := newBody(r)
+	if err != nil {
+		return err
+	}
+	echo, err := s.writeObject(r, p, body)
+	infoFrom(r.Context()).bytesIn = body.n
+	if err != nil {
+		return err
+	}
+	writePartResponse(w, echo, body.MD5())
+	return nil
+}
+
+func writePartResponse(w http.ResponseWriter, echo http.Header, md5 string) {
+	for name, values := range echo {
+		w.Header()[name] = values
+	}
+	w.Header().Set("ETag", quoteETag(md5))
+	w.WriteHeader(http.StatusOK)
 }
 
 func (s *Server) completeMultipartUpload(w http.ResponseWriter, r *http.Request, b *bucket, key, uploadID string) error {
+	ctx := r.Context()
 	target, err := b.objectPath(key)
 	if err != nil {
 		return err
 	}
-	dir, err := s.requireUpload(r.Context(), uploadID)
-	if err != nil {
-		return err
-	}
-	infoFrom(r.Context()).irods = target + " via " + dir
-
 	var req completeMultipartUpload
 	if err := readXML(r.Body, &req); err != nil {
 		return err
@@ -111,80 +159,74 @@ func (s *Server) completeMultipartUpload(w http.ResponseWriter, r *http.Request,
 	if len(req.Parts) == 0 {
 		return newError(http.StatusBadRequest, "MalformedXML", "the upload must list at least one part")
 	}
-	parts := make([]string, 0, len(req.Parts))
-	partMD5s := make([]string, 0, len(req.Parts))
 	for i, part := range req.Parts {
 		if i > 0 && part.PartNumber <= req.Parts[i-1].PartNumber {
 			return newError(http.StatusBadRequest, "InvalidPartOrder", "parts must be listed in ascending order")
 		}
-		p := partPath(dir, part.PartNumber)
-		e, err := s.cfg.Store.Stat(r.Context(), p)
-		if _, ok := errors.AsType[*store.NotFoundError](err); ok {
-			return newError(http.StatusBadRequest, "InvalidPart", fmt.Sprintf("part %d was not uploaded", part.PartNumber))
-		}
+	}
+
+	var listed []listedPart
+	u := s.uploads.get(uploadID)
+	if u == nil {
+		dir, err := s.requireStatelessUpload(ctx, uploadID)
 		if err != nil {
 			return err
 		}
-		// A part's ETag is its MD5. iRODS may not have recorded the MD5 yet,
-		// in which case the client's value can't be checked here.
-		partMD5 := strings.Trim(part.ETag, `"`)
-		if e.MD5 != "" && partMD5 != e.MD5 {
-			return newError(http.StatusBadRequest, "InvalidPart", fmt.Sprintf("part %d's ETag doesn't match", part.PartNumber))
+		if listed, err = s.statStagedParts(ctx, dir, &req); err != nil {
+			return err
 		}
-		parts = append(parts, p)
-		partMD5s = append(partMD5s, partMD5)
+		u = &upload{dir: dir}
+	} else if listed, err = u.startComplete(&req); err != nil {
+		return err
+	}
+	infoFrom(ctx).irods = target + " via " + u.dir
+
+	partMD5s := make([]string, 0, len(listed))
+	for _, p := range listed {
+		partMD5s = append(partMD5s, p.md5)
 	}
 	finalETag, err := multipartETag(partMD5s)
 	if err != nil {
+		u.abandonComplete()
 		return newError(http.StatusBadRequest, "InvalidPart", "part ETags must be the values UploadPart returned: "+err.Error())
 	}
 
 	// From here on the status is 200 and errors go in the body, as S3 does
 	// for long-running Completes.
 	kw := startKeepAlive(w)
-	if err := s.assemble(r.Context(), dir, parts, target); err != nil {
-		apiErr := toAPIError(r.Context(), err)
-		infoFrom(r.Context()).errCode = apiErr.Code
-		kw.finish(errorBody{Code: apiErr.Code, Message: apiErr.Message, Resource: r.URL.Path, RequestID: requestIDFrom(r.Context())})
+	if err := s.finishUpload(ctx, u, listed, target); err != nil {
+		u.abandonComplete()
+		apiErr := toAPIError(ctx, err)
+		infoFrom(ctx).errCode = apiErr.Code
+		kw.finish(errorBody{Code: apiErr.Code, Message: apiErr.Message, Resource: r.URL.Path, RequestID: requestIDFrom(ctx)})
 		return nil
 	}
+	s.uploads.remove(uploadID)
 	kw.finish(completeMultipartUploadResult{Xmlns: s3Namespace, Location: r.URL.Path, Bucket: b.name, Key: key, ETag: finalETag})
 	return nil
 }
 
-// assemble concatenates the parts into a staging object, moves it over the
-// target and removes the upload.
-func (s *Server) assemble(ctx context.Context, dir string, parts []string, target string) error {
-	assembled := dir + "/assembled"
-	dst, err := s.cfg.Store.Create(ctx, assembled)
-	if err != nil {
-		return err
-	}
-	for _, p := range parts {
-		if err := appendPart(ctx, s.cfg.Store, dst, p); err != nil {
-			return errors.Join(err, dst.Abort())
+// statStagedParts checks a stateless upload's listed parts against the
+// staged objects.
+func (s *Server) statStagedParts(ctx context.Context, dir string, req *completeMultipartUpload) ([]listedPart, error) {
+	listed := make([]listedPart, 0, len(req.Parts))
+	for _, part := range req.Parts {
+		e, err := s.cfg.Store.Stat(ctx, partPath(dir, part.PartNumber))
+		if _, ok := errors.AsType[*store.NotFoundError](err); ok {
+			return nil, newError(http.StatusBadRequest, "InvalidPart", fmt.Sprintf("part %d was not uploaded", part.PartNumber))
 		}
+		if err != nil {
+			return nil, err
+		}
+		// A part's ETag is its MD5. iRODS may not have recorded the MD5 yet,
+		// in which case the client's value can't be checked here.
+		partMD5 := trimETag(part.ETag)
+		if e.MD5 != "" && partMD5 != e.MD5 {
+			return nil, newError(http.StatusBadRequest, "InvalidPart", fmt.Sprintf("part %d's ETag doesn't match", part.PartNumber))
+		}
+		listed = append(listed, listedPart{n: part.PartNumber, partRecord: partRecord{size: e.Size, md5: partMD5}})
 	}
-	if err := dst.Commit(); err != nil {
-		return err
-	}
-	if err := s.cfg.Store.Rename(ctx, assembled, target); err != nil {
-		return err
-	}
-	if err := s.cfg.Store.RemoveDir(ctx, dir, true); err != nil {
-		slog.Warn("removing a completed upload's parts failed; the stale-upload sweep will retry",
-			"request_id", requestIDFrom(ctx), "path", dir, "error", err)
-	}
-	return nil
-}
-
-func appendPart(ctx context.Context, st store.Store, dst io.Writer, p string) error {
-	src, err := st.Open(ctx, p)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(dst, src)
-	return errors.Join(err, src.Close())
+	return listed, nil
 }
 
 func (s *Server) abortMultipartUpload(w http.ResponseWriter, r *http.Request, uploadID string) error {
@@ -193,62 +235,16 @@ func (s *Server) abortMultipartUpload(w http.ResponseWriter, r *http.Request, up
 		return err
 	}
 	infoFrom(r.Context()).irods = dir
+	if u := s.uploads.get(uploadID); u != nil {
+		if err := s.abortUpload(r.Context(), uploadID, u); err != nil {
+			return err
+		}
+	}
 	if err := s.cfg.Store.RemoveDir(r.Context(), dir, true); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
-}
-
-// keepAliveWriter sends a 200 and then whitespace until the final XML body
-// is ready.
-type keepAliveWriter struct {
-	mu   sync.Mutex
-	w    http.ResponseWriter
-	rc   *http.ResponseController
-	stop chan struct{}
-	done chan struct{}
-}
-
-func startKeepAlive(w http.ResponseWriter) *keepAliveWriter {
-	w.Header().Set("Content-Type", "application/xml")
-	w.WriteHeader(http.StatusOK)
-	kw := &keepAliveWriter{w: w, rc: http.NewResponseController(w), stop: make(chan struct{}), done: make(chan struct{})}
-	kw.write(xml.Header)
-
-	go func() {
-		defer close(kw.done)
-		ticker := time.NewTicker(keepAliveInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-kw.stop:
-				return
-			case <-ticker.C:
-				kw.write(" ")
-			}
-		}
-	}()
-	return kw
-}
-
-func (kw *keepAliveWriter) write(s string) {
-	kw.mu.Lock()
-	defer kw.mu.Unlock()
-	if _, err := io.WriteString(kw.w, s); err != nil {
-		return
-	}
-	if err := kw.rc.Flush(); err != nil {
-		slog.Debug("flushing a keep-alive failed; the client probably disconnected", "error", err)
-	}
-}
-
-func (kw *keepAliveWriter) finish(v any) {
-	close(kw.stop)
-	<-kw.done
-	kw.mu.Lock()
-	defer kw.mu.Unlock()
-	writeXMLElement(kw.w, v)
 }
 
 // SweepStaleUploads removes multipart uploads older than maxAge, which
@@ -264,7 +260,19 @@ func (s *Server) SweepStaleUploads(ctx context.Context, maxAge time.Duration) {
 		return
 	}
 	for _, e := range entries {
-		if !e.IsDir || !uploadIDPattern.MatchString(e.Name) || time.Since(e.ModTime) < maxAge {
+		if !e.IsDir || !uploadIDPattern.MatchString(e.Name) {
+			continue
+		}
+		// An upload this process knows about is stale when its parts stop
+		// arriving; the collection's mtime doesn't change with in-place writes.
+		if u := s.uploads.get(e.Name); u != nil {
+			u.mu.Lock()
+			idle := time.Since(u.lastUsed)
+			u.mu.Unlock()
+			if idle < maxAge || s.abortUpload(ctx, e.Name, u) != nil {
+				continue
+			}
+		} else if time.Since(e.ModTime) < maxAge {
 			continue
 		}
 		if err := s.cfg.Store.RemoveDir(ctx, e.Path, true); err != nil {

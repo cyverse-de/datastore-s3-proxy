@@ -81,6 +81,8 @@ func etag(e *store.Entry) string {
 
 func quoteETag(s string) string { return `"` + s + `"` }
 
+func trimETag(s string) string { return strings.Trim(s, `"`) }
+
 // multipartETag is S3's ETag for a multipart upload: the MD5 of the parts'
 // binary MD5s, then "-" and the part count.
 func multipartETag(partMD5s []string) (string, error) {

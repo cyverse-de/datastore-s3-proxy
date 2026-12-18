@@ -35,6 +35,18 @@ type ObjectWriter interface {
 	Abort() error
 }
 
+// ParallelWriter is a new data object held open so that ranges of it can
+// be written concurrently and in any order. It holds one iRODS connection
+// until Close or Abort.
+type ParallelWriter interface {
+	// WriteAt copies r to EOF into the object starting at off.
+	WriteAt(ctx context.Context, r io.Reader, off int64) (int64, error)
+	// Close finishes the object once in-flight writes complete.
+	Close() error
+	// Abort closes and removes the object.
+	Abort() error
+}
+
 // Store is the set of Data Store operations used by the S3 handlers. All
 // paths are absolute iRODS paths.
 type Store interface {
@@ -44,6 +56,9 @@ type Store interface {
 	// Create creates or truncates a data object, making missing parent
 	// collections first. The caller must Commit or Abort the writer.
 	Create(ctx context.Context, path string) (ObjectWriter, error)
+	// CreateParallel creates or truncates a data object for writing at
+	// offsets, making missing parent collections first.
+	CreateParallel(ctx context.Context, path string) (ParallelWriter, error)
 	// ListDir lists the direct children of a collection.
 	ListDir(ctx context.Context, path string) ([]Entry, error)
 	// ListTree lists every data object under a collection, at any depth.
@@ -101,3 +116,8 @@ func (e *WrongTypeError) Error() string {
 	}
 	return fmt.Sprintf("%s: is a collection", e.Path)
 }
+
+var (
+	_ Store = (*IRODS)(nil)
+	_ Store = (*Memory)(nil)
+)

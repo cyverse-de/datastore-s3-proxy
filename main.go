@@ -32,6 +32,7 @@ const (
 	DefaultJWKSTimeout    = 10 * time.Second
 	DefaultUploadExpiry   = 7 * 24 * time.Hour
 	DefaultSweepInterval  = time.Hour
+	DefaultWriterIdle     = 30 * time.Minute
 	DefaultShutdownWait   = 30 * time.Second
 )
 
@@ -46,6 +47,8 @@ type config struct {
 	stagingRoot   string
 	uploadExpiry  time.Duration
 	sweepInterval time.Duration
+	maxInPlace    int
+	writerIdle    time.Duration
 }
 
 func envString(name, def string) string {
@@ -102,6 +105,8 @@ func loadConfig(args []string) (*config, error) {
 	fs.StringVar(&c.region, "region", envString("REGION", DefaultRegion), "region reported to clients (REGION)")
 	fs.StringVar(&c.stagingRoot, "staging-root", envString("STAGING_ROOT", ""), "collection for in-progress multipart uploads; defaults to /<zone>/home/<user>/.irods-s3-proxy (STAGING_ROOT)")
 	fs.DurationVar(&c.uploadExpiry, "upload-expiry", envParsed("UPLOAD_EXPIRY", DefaultUploadExpiry, time.ParseDuration), "age at which abandoned multipart uploads are removed (UPLOAD_EXPIRY)")
+	fs.IntVar(&c.maxInPlace, "max-in-place-uploads", envParsed("MAX_IN_PLACE_UPLOADS", -1, strconv.Atoi), "multipart uploads that may write parts in place at once, each holding an iRODS connection; 0 stages every part; defaults to half of MAX_IRODS_CONNECTIONS, at most MAX_IRODS_CONNECTIONS-2 (MAX_IN_PLACE_UPLOADS)")
+	fs.DurationVar(&c.writerIdle, "in-place-idle-timeout", envParsed("IN_PLACE_IDLE_TIMEOUT", DefaultWriterIdle, time.ParseDuration), "how long an upload may go without parts before its in-place writer is closed and its later parts are staged (IN_PLACE_IDLE_TIMEOUT)")
 	fs.DurationVar(&c.sweepInterval, "sweep-interval", envParsed("SWEEP_INTERVAL", DefaultSweepInterval, time.ParseDuration), "how often to look for abandoned multipart uploads (SWEEP_INTERVAL)")
 
 	if err := fs.Parse(args); err != nil {
@@ -111,6 +116,9 @@ func loadConfig(args []string) (*config, error) {
 	c.irods.ProxyPassword = envString("IRODS_PROXY_PASSWORD", *passwordFlag)
 	if c.stagingRoot == "" {
 		c.stagingRoot = fmt.Sprintf("/%s/home/%s/.irods-s3-proxy", c.irods.Zone, c.irods.ClientUser)
+	}
+	if c.maxInPlace < 0 {
+		c.maxInPlace = max(0, min(c.irods.MaxConnections/2, c.irods.MaxConnections-2))
 	}
 	return c, c.validate()
 }
@@ -136,6 +144,14 @@ func (c *config) validate() error {
 	// Completing a multipart upload reads a part while writing the result.
 	if c.irods.MaxConnections < 2 {
 		errs = append(errs, errors.New("MAX_IRODS_CONNECTIONS must be at least 2"))
+	}
+	// Completing an upload in place can copy a staged part, which needs two
+	// connections besides the ones open writers hold.
+	if c.maxInPlace > 0 && c.maxInPlace > c.irods.MaxConnections-2 {
+		errs = append(errs, errors.New("MAX_IN_PLACE_UPLOADS must be at most MAX_IRODS_CONNECTIONS-2"))
+	}
+	if c.writerIdle <= 0 {
+		errs = append(errs, errors.New("IN_PLACE_IDLE_TIMEOUT must be positive"))
 	}
 	if (c.tlsCert == "") != (c.tlsKey == "") {
 		errs = append(errs, errors.New("TLS_CERT_FILE and TLS_KEY_FILE must be set together"))
@@ -177,26 +193,17 @@ func run() error {
 	defer st.Close()
 
 	srv := s3.New(s3.Config{
-		Store:       st,
-		Buckets:     buckets,
-		Auth:        authenticator,
-		User:        cfg.irods.ClientUser,
-		Region:      cfg.region,
-		StagingRoot: cfg.stagingRoot,
+		Store:             st,
+		Buckets:           buckets,
+		Auth:              authenticator,
+		User:              cfg.irods.ClientUser,
+		Region:            cfg.region,
+		StagingRoot:       cfg.stagingRoot,
+		MaxInPlaceUploads: cfg.maxInPlace,
 	})
+	go runEvery(ctx, cfg.writerIdle/2, func() { srv.CloseIdleWriters(ctx, cfg.writerIdle) })
 
-	go func() {
-		ticker := time.NewTicker(cfg.sweepInterval)
-		defer ticker.Stop()
-		for {
-			srv.SweepStaleUploads(ctx, cfg.uploadExpiry)
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
-	}()
+	go runEvery(ctx, cfg.sweepInterval, func() { srv.SweepStaleUploads(ctx, cfg.uploadExpiry) })
 
 	httpServer := &http.Server{
 		Addr:              cfg.listenAddr,
@@ -222,4 +229,18 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), DefaultShutdownWait)
 	defer cancel()
 	return httpServer.Shutdown(shutdownCtx)
+}
+
+// runEvery runs fn now and then every interval until ctx is done.
+func runEvery(ctx context.Context, interval time.Duration, fn func()) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		fn()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
